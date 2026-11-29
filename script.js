@@ -79,6 +79,8 @@ if (window.matchMedia('(pointer: fine) and (prefers-reduced-motion: no-preferenc
       const y = (event.clientY - bounds.top) / bounds.height - 0.5;
       model.style.setProperty('--preview-rx', `${-y * 5}deg`);
       model.style.setProperty('--preview-ry', `${x * 7}deg`);
+      preview.style.setProperty('--pointer-x', `${(x + 0.5) * 100}%`);
+      preview.style.setProperty('--pointer-y', `${(y + 0.5) * 100}%`);
     });
     preview.addEventListener('pointerleave', () => {
       model.style.setProperty('--preview-rx', '0deg');
@@ -97,6 +99,23 @@ document.querySelectorAll('.faq-item').forEach((item) => {
   });
 });
 
+// Primary actions lean slightly toward the pointer, then settle back smoothly.
+if (window.matchMedia('(pointer: fine) and (prefers-reduced-motion: no-preference)').matches) {
+  document.querySelectorAll('.hero-actions .button, .contact .button').forEach((button) => {
+    button.addEventListener('pointermove', (event) => {
+      const bounds = button.getBoundingClientRect();
+      const x = (event.clientX - bounds.left) / bounds.width - 0.5;
+      const y = (event.clientY - bounds.top) / bounds.height - 0.5;
+      button.style.setProperty('--mag-x', `${x * 7}px`);
+      button.style.setProperty('--mag-y', `${y * 5}px`);
+    });
+    button.addEventListener('pointerleave', () => {
+      button.style.setProperty('--mag-x', '0px');
+      button.style.setProperty('--mag-y', '0px');
+    });
+  });
+}
+
 // Give each card a restrained, pointer-driven 3D lean on desktop.
 if (window.matchMedia('(pointer: fine) and (prefers-reduced-motion: no-preference)').matches) {
   document.querySelectorAll('.service-card, .member-image, .plan-card').forEach((card) => {
@@ -106,6 +125,8 @@ if (window.matchMedia('(pointer: fine) and (prefers-reduced-motion: no-preferenc
       const y = (event.clientY - bounds.top) / bounds.height - 0.5;
       card.style.setProperty('--card-rx', `${-y * 5}deg`);
       card.style.setProperty('--card-ry', `${x * 6}deg`);
+      card.style.setProperty('--pointer-x', `${(x + 0.5) * 100}%`);
+      card.style.setProperty('--pointer-y', `${(y + 0.5) * 100}%`);
     });
     card.addEventListener('pointerleave', () => {
       card.style.setProperty('--card-rx', '0deg');
@@ -129,6 +150,9 @@ let logoFrame = 0;
 let logoVisible = true;
 let pointerTiltX = 0;
 let pointerTiltY = 0;
+let currentTiltX = 0;
+let currentTiltY = 0;
+let tiltSettling = false;
 let burstStarted = 0;
 
 function prepareLogo() {
@@ -168,10 +192,15 @@ function resizeLogoScene() {
   logoCanvas.width = Math.round(logoWidth * density);
   logoCanvas.height = Math.round(logoHeight * density);
   logoContext.setTransform(density, 0, 0, density, 0, 0);
-  if (logoPoints.length) drawLogo(performance.now());
+  if (logoPoints.length) {
+    cancelAnimationFrame(logoFrame);
+    logoFrame = 0;
+    drawLogo(performance.now());
+  }
 }
 
 function drawLogo(time = 0) {
+  logoFrame = 0;
   logoContext.clearRect(0, 0, logoWidth, logoHeight);
   if (!logoPoints.length) return;
 
@@ -180,16 +209,22 @@ function drawLogo(time = 0) {
   const centerX = logoWidth * 0.52;
   const centerY = logoHeight * 0.49;
   const seconds = time / 1000;
-  const rotY = pointerTiltX * 0.36 + (prefersStill ? 0 : Math.sin(seconds * 0.48) * 0.12);
-  const rotX = pointerTiltY * -0.22 + (prefersStill ? 0 : Math.sin(seconds * 0.72) * 0.045);
+  currentTiltX += (pointerTiltX - currentTiltX) * 0.075;
+  currentTiltY += (pointerTiltY - currentTiltY) * 0.075;
+  tiltSettling = Math.abs(pointerTiltX - currentTiltX) > 0.001 || Math.abs(pointerTiltY - currentTiltY) > 0.001;
+  const rotY = currentTiltX * 0.58 + (prefersStill ? 0 : Math.sin(seconds * 0.38) * 0.16);
+  const rotX = currentTiltY * -0.4 + (prefersStill ? 0 : Math.sin(seconds * 0.57) * 0.065);
+  const rotZ = currentTiltX * 0.1 + Math.sin(seconds * 0.27) * (prefersStill ? 0 : 0.025);
   const cosY = Math.cos(rotY);
   const sinY = Math.sin(rotY);
   const cosX = Math.cos(rotX);
   const sinX = Math.sin(rotX);
-  const float = prefersStill ? 0 : Math.sin(seconds * 0.95) * 7;
+  const float = prefersStill ? 0 : Math.sin(seconds * 0.72) * 9 + Math.sin(seconds * 1.13) * 2;
   const burstAge = burstStarted ? (time - burstStarted) / 1000 : 0;
-  const scatterPhase = burstStarted && burstAge < 1.05 ? Math.min(burstAge / 0.2, 1) : 0;
-  const reformPhase = burstStarted && burstAge >= 1.05 ? Math.min((burstAge - 1.05) / 0.72, 1) : 0;
+  const scatterTime = burstStarted ? Math.min(burstAge, 0.68) : 0;
+  const reformRaw = burstStarted ? Math.max(0, Math.min((burstAge - 0.78) / 0.78, 1)) : 0;
+  const reformPhase = reformRaw * reformRaw * (3 - 2 * reformRaw);
+  const particlePresence = burstStarted ? Math.max(0, 1 - reformPhase) : 0;
 
   // A soft ground glow gives the floating mark a little depth.
   const glow = logoContext.createRadialGradient(centerX, centerY + height * 0.62 + float, 2, centerX, centerY + height * 0.62 + float, width * 0.52);
@@ -201,28 +236,29 @@ function drawLogo(time = 0) {
   logoContext.fill();
 
   // Draw the extruded side first, then the colored logo particles on the front.
-  const depthLayers = [-8, -5, -2, 0];
+  const depthLayers = burstStarted && burstAge > 0.02 ? [0] : [-8, -5, -2, 0];
   for (const layer of depthLayers) {
     const backFace = layer !== 0;
     for (const point of logoPoints) {
-      const puff = scatterPhase > 0 ? scatterPhase : (reformPhase > 0 ? 1 - reformPhase : 0);
-      const scatterScale = Math.max(0, puff);
-      const px = point.x * width / 2 + point.scatterX * scatterScale;
-      const py = point.y * height / 2 + point.scatterY * scatterScale + float + (point.scatterY ? 26 * burstAge * burstAge * scatterScale : 0);
-      const pz = layer + point.scatterZ * scatterScale;
+      const px = point.x * width / 2 + point.scatterX * scatterTime * particlePresence;
+      const py = point.y * height / 2 + (point.scatterY * scatterTime + 0.5 * 290 * scatterTime * scatterTime) * particlePresence + float;
+      const pz = layer + point.scatterZ * scatterTime * particlePresence;
       const rx = px * cosY - pz * sinY;
       const rz = px * sinY + pz * cosY;
       const ry = py * cosX - rz * sinX;
       const rz2 = py * sinX + rz * cosX;
-      const perspective = 1 + rz2 / 1100;
-      const perspectiveX = centerX + rx * perspective;
-      const perspectiveY = centerY + ry * perspective;
+      const rz3 = rx * Math.cos(rotZ) - ry * Math.sin(rotZ);
+      const ry3 = rx * Math.sin(rotZ) + ry * Math.cos(rotZ);
+      const perspective = Math.max(0.68, 1 + rz2 / 1050);
+      const perspectiveX = centerX + rz3 * perspective;
+      const perspectiveY = centerY + ry3 * perspective;
       const dotSize = Math.max(0.8, width / sourceLogo.naturalWidth * 2.5 * perspective);
       const color = backFace ? 'rgba(73,87,52,.66)' : point.color;
-      logoContext.globalAlpha = backFace ? 0.72 : Math.max(0, 1 - reformPhase * 0.08);
+      logoContext.globalAlpha = backFace ? 0.72 : 1;
       logoContext.fillStyle = color;
-      if (!backFace && puff > 0.04) {
+      if (!backFace && burstStarted && burstAge > 0.015) {
         const powderSize = dotSize * (0.65 + (Math.sin(point.seed * 9) + 1) * 0.28);
+        logoContext.globalAlpha = Math.max(0, particlePresence);
         logoContext.beginPath();
         logoContext.arc(perspectiveX, perspectiveY, powderSize / 2, 0, Math.PI * 2);
         logoContext.fill();
@@ -233,19 +269,21 @@ function drawLogo(time = 0) {
   }
   logoContext.globalAlpha = 1;
 
-  if (burstStarted && burstAge > 1.77) burstStarted = 0;
-  if (logoVisible && (!prefersStill || burstStarted)) logoFrame = requestAnimationFrame(drawLogo);
+  if (burstStarted && burstAge > 1.62) burstStarted = 0;
+  if (logoVisible && (!prefersStill || burstStarted || tiltSettling)) logoFrame = requestAnimationFrame(drawLogo);
 }
 
 function burstLogo() {
   if (burstStarted || !logoPoints.length) return;
   burstStarted = performance.now();
+  heroVisual.classList.add('logo-bursting');
+  window.setTimeout(() => heroVisual.classList.remove('logo-bursting'), 900);
   for (const point of logoPoints) {
     const angle = Math.random() * Math.PI * 2;
-    const force = 22 + Math.random() * 115;
+    const force = 80 + Math.random() * 260;
     point.scatterX = Math.cos(angle) * force;
-    point.scatterY = Math.sin(angle) * force - (12 + Math.random() * 35);
-    point.scatterZ = (Math.random() - 0.5) * 155;
+    point.scatterY = Math.sin(angle) * force - (20 + Math.random() * 100);
+    point.scatterZ = (Math.random() - 0.5) * 310;
   }
   cancelAnimationFrame(logoFrame);
   drawLogo(burstStarted);
@@ -270,9 +308,13 @@ logoCanvas.addEventListener('keydown', (event) => {
 heroVisual.addEventListener('pointermove', (event) => {
   if (!pointerFine) return;
   const bounds = heroVisual.getBoundingClientRect();
-  pointerTiltX = ((event.clientX - bounds.left) / bounds.width - 0.5) * 2;
-  pointerTiltY = ((event.clientY - bounds.top) / bounds.height - 0.5) * 2;
-  if (prefersStill) drawLogo();
+  pointerTiltX = Math.max(-1, Math.min(1, ((event.clientX - bounds.left) / bounds.width - 0.5) * 2));
+  pointerTiltY = Math.max(-1, Math.min(1, ((event.clientY - bounds.top) / bounds.height - 0.5) * 2));
+  if (prefersStill && !logoFrame) drawLogo();
 });
-heroVisual.addEventListener('pointerleave', () => { pointerTiltX = 0; pointerTiltY = 0; });
+heroVisual.addEventListener('pointerleave', () => {
+  pointerTiltX = 0;
+  pointerTiltY = 0;
+  if (prefersStill && !logoFrame) drawLogo();
+});
 resizeLogoScene();
